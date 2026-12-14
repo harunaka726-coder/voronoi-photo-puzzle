@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import Layout from './components/Layout'
 import VoronoiPhotoPuzzle from './VoronoiPhotoPuzzle'
 import HowToPage from './pages/HowToPage'
@@ -7,7 +7,8 @@ import { detectLang } from './i18n'
 
 function AppShell() {
   const [langPref, setLangPref] = useState(() => localStorage.getItem('vpp-lang') || 'auto')
-  const [toolbar, setToolbar] = useState(null)
+  const location = useLocation()
+  const isHowTo = location.pathname === '/how-to'
 
   const lang = useMemo(() => {
     if (langPref === 'auto') return detectLang()
@@ -19,19 +20,20 @@ function AppShell() {
     document.documentElement.lang = lang
   }, [langPref, lang])
 
-  const onLangPrefChange = (next) => setLangPref(next)
-
   return (
-    <Layout
-      lang={lang}
-      langPref={langPref}
-      onLangPrefChange={onLangPrefChange}
-      toolbar={toolbar}
-    >
+    <Layout lang={lang} langPref={langPref} onLangPrefChange={setLangPref}>
+      <div className={isHowTo ? 'view-hidden' : 'view-fill'} aria-hidden={isHowTo}>
+        <VoronoiPhotoPuzzle lang={lang} />
+      </div>
+      {isHowTo && (
+        <div className="view-fill">
+          <HowToPage lang={lang} />
+        </div>
+      )}
       <Routes>
-        <Route path="/" element={<VoronoiPhotoPuzzle lang={lang} setToolbar={setToolbar} />} />
-        <Route path="/play" element={<VoronoiPhotoPuzzle lang={lang} setToolbar={setToolbar} />} />
-        <Route path="/how-to" element={<HowToPage lang={lang} setToolbar={setToolbar} />} />
+        <Route path="/" element={null} />
+        <Route path="/play" element={null} />
+        <Route path="/how-to" element={null} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Layout>

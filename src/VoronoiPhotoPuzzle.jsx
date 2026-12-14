@@ -3,25 +3,34 @@ import { useSearchParams } from 'react-router-dom'
 import { Delaunay } from 'd3-delaunay'
 import { t } from './i18n'
 import {
+  boardCanvasToShareFile,
   buildShareUrl,
   decodeSharePayload,
   encodeSharePayload,
   fileToDataUrl,
+  imageElementToDataUrl,
   imageToSquareDataUrl,
+  shareChallenge,
 } from './share'
 
 const SNAP_THRESHOLD = 15
-const PIECE_OPTIONS = [12, 20, 36]
+const PIECE_OPTIONS = [6, 12, 20, 36]
+const SEED_COLORS = [null, '#FAF8F2', '#1A2228'] // 0=hidden → 1=white → 2=black
 const GAP_COLORS = ['#456D22', '#FDBB02', '#F96441', '#3B5E95']
 const BOARD = 1000
-const DEMO_IMAGE = '/sample/demo.jpeg'
+const DEMO_IMAGE = '/sample/demo.jpg'
 const MIN_POINT_SEP = 8
+const AUTOPLAY_MS = 30000
 
 function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v))
 }
 
-function Icon({ name, size = 22 }) {
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
+}
+
+function Icon({ name, size = 24 }) {
   const p = {
     width: size,
     height: size,
@@ -75,9 +84,8 @@ function Icon({ name, size = 22 }) {
   }
   if (name === 'seed') {
     return (
-      <svg {...p}>
-        <circle cx="12" cy="12" r="3" />
-        <circle cx="12" cy="12" r="8" />
+      <svg {...p} fill="currentColor" stroke="none">
+        <circle cx="12" cy="12" r="6" />
       </svg>
     )
   }
@@ -96,6 +104,13 @@ function Icon({ name, size = 22 }) {
     return (
       <svg {...p} strokeWidth={2.5}>
         <path d="M5 13l4 4L19 7" />
+      </svg>
+    )
+  }
+  if (name === 'play') {
+    return (
+      <svg {...p} fill="currentColor" stroke="none">
+        <path d="M8 5v14l11-7z" />
       </svg>
     )
   }
@@ -217,35 +232,51 @@ function separatePoints(points, width, height) {
   return next
 }
 
-export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
+export default function VoronoiPhotoPuzzle({ lang }) {
   const [searchParams] = useSearchParams()
   const payload = searchParams.get('p')
-  const [pieceCount, setPieceCount] = useState(20)
+  const [pieceCount, setPieceCount] = useState(12)
   const [imageSrc, setImageSrc] = useState(DEMO_IMAGE)
-  const [showSeeds, setShowSeeds] = useState(true)
-  const [showBorders, setShowBorders] = useState(true)
+  const [seedMode, setSeedMode] = useState(0) // 0 hidden → 1 white → 2 black
+  const [showBorders, setShowBorders] = useState(false)
+  const [started, setStarted] = useState(false)
   const [solvedCount, setSolvedCount] = useState(0)
   const [completed, setCompleted] = useState(false)
   const [toast, setToast] = useState('')
-  const [boardSize, setBoardSize] = useState(320)
+  const [boardSize, setBoardSize] = useState(0)
+  const [elapsedSec, setElapsedSec] = useState(0)
+  const [finishSec, setFinishSec] = useState(null)
+  const [targetOpen, setTargetOpen] = useState(false)
+  const [autoplaying, setAutoplaying] = useState(false)
+  const [autoProgress, setAutoProgress] = useState(0)
 
   const canvasRef = useRef(null)
   const wrapRef = useRef(null)
+  const frameRef = useRef(null)
   const fileInputRef = useRef(null)
   const imgRef = useRef(null)
   const pointsRef = useRef([])
   const dragIdRef = useRef(null)
   const rafRef = useRef(0)
   const needsDrawRef = useRef(true)
-  const showSeedsRef = useRef(showSeeds)
+  const seedModeRef = useRef(seedMode)
   const showBordersRef = useRef(showBorders)
   const completedRef = useRef(completed)
+  const startedRef = useRef(started)
+  const autoplayingRef = useRef(false)
+  const autoRafRef = useRef(0)
+  const autoFromRef = useRef([])
+  const autoProgressRef = useRef(0)
+  const autoPlayingForwardRef = useRef(false)
+  const autoAnchorRef = useRef({ t0: 0, u0: 0 })
   const shareBusyRef = useRef(false)
+  const startAtRef = useRef(0)
+  const timerRef = useRef(0)
 
   useEffect(() => {
-    showSeedsRef.current = showSeeds
+    seedModeRef.current = seedMode
     needsDrawRef.current = true
-  }, [showSeeds])
+  }, [seedMode])
 
   useEffect(() => {
     showBordersRef.current = showBorders
@@ -257,12 +288,115 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
     needsDrawRef.current = true
   }, [completed])
 
+  useEffect(() => {
+    startedRef.current = started
+  }, [started])
+
+  useEffect(() => {
+    autoplayingRef.current = autoplaying
+  }, [autoplaying])
+
+  useEffect(() => {
+    if (!started || completed || autoplaying) return undefined
+    timerRef.current = window.setInterval(() => {
+      setElapsedSec(Math.floor((performance.now() - startAtRef.current) / 1000))
+    }, 200)
+    return () => window.clearInterval(timerRef.current)
+  }, [started, completed, autoplaying])
+
+  const applyAutoProgress = useCallback((u) => {
+    const from = autoFromRef.current
+    if (!from.length) return
+    const t = clamp(u, 0, 1)
+    const e = easeInOutCubic(t)
+    pointsRef.current = from.map((s) => ({
+      id: s.id,
+      originX: s.originX,
+      originY: s.originY,
+      gapColor: s.gapColor,
+      x: s.fromX + (s.originX - s.fromX) * e,
+      y: s.fromY + (s.originY - s.fromY) * e,
+      locked: t >= 1,
+    }))
+    autoProgressRef.current = t
+    setAutoProgress(t)
+    setSolvedCount(t >= 1 ? from.length : Math.floor(t * from.length))
+    needsDrawRef.current = true
+  }, [])
+
+  const stopAutoplay = useCallback(() => {
+    if (autoRafRef.current) {
+      cancelAnimationFrame(autoRafRef.current)
+      autoRafRef.current = 0
+    }
+    autoPlayingForwardRef.current = false
+    autoplayingRef.current = false
+    autoFromRef.current = []
+    autoProgressRef.current = 0
+    setAutoplaying(false)
+    setAutoProgress(0)
+  }, [])
+
+  const startAutoForward = useCallback(() => {
+    if (autoProgressRef.current >= 1) {
+      autoPlayingForwardRef.current = false
+      return
+    }
+    autoPlayingForwardRef.current = true
+    autoAnchorRef.current = {
+      t0: performance.now(),
+      u0: autoProgressRef.current,
+    }
+    const tick = (now) => {
+      if (!autoplayingRef.current || !autoPlayingForwardRef.current) {
+        autoRafRef.current = 0
+        return
+      }
+      const { t0, u0 } = autoAnchorRef.current
+      const next = Math.min(1, u0 + (now - t0) / AUTOPLAY_MS)
+      applyAutoProgress(next)
+      if (next < 1) {
+        autoRafRef.current = requestAnimationFrame(tick)
+      } else {
+        autoRafRef.current = 0
+        autoPlayingForwardRef.current = false
+      }
+    }
+    if (autoRafRef.current) cancelAnimationFrame(autoRafRef.current)
+    autoRafRef.current = requestAnimationFrame(tick)
+  }, [applyAutoProgress])
+
+  const resetRunState = useCallback(() => {
+    stopAutoplay()
+    setStarted(false)
+    startedRef.current = false
+    setSeedMode(0)
+    seedModeRef.current = 0
+    setCompleted(false)
+    completedRef.current = false
+    setElapsedSec(0)
+    setFinishSec(null)
+    setTargetOpen(false)
+    startAtRef.current = 0
+  }, [stopAutoplay])
+
+  useEffect(() => () => stopAutoplay(), [stopAutoplay])
+
   const updateSolved = useCallback((pts) => {
     const n = pts.filter((p) => p.locked || (p.x === p.originX && p.y === p.originY)).length
     setSolvedCount(n)
-    if (pts.length && n === pts.length) {
+    if (pts.length && n === pts.length && startedRef.current) {
       setCompleted(true)
       completedRef.current = true
+      const sec = Math.max(
+        0,
+        Math.round((performance.now() - startAtRef.current) / 1000),
+      )
+      setFinishSec(sec)
+      setElapsedSec(sec)
+      setSeedMode(0)
+      seedModeRef.current = 0
+      needsDrawRef.current = true
     }
   }, [])
 
@@ -270,7 +404,7 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
     const canvas = canvasRef.current
     const img = imgRef.current
     const points = pointsRef.current
-    if (!canvas || !points.length) return
+    if (!canvas || !points.length || boardSize < 80) return
 
     const ctx = canvas.getContext('2d')
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -290,14 +424,15 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
 
     let cells = []
     try {
-      const separated = separatePoints(points, BOARD, BOARD)
+      // During autoplay scrub, keep exact lerp positions (no separation nudging)
+      const forMesh = autoplayingRef.current ? points : separatePoints(points, BOARD, BOARD)
       const delaunay = Delaunay.from(
-        separated,
+        forMesh,
         (d) => d.x,
         (d) => d.y,
       )
       const voronoi = delaunay.voronoi([0, 0, BOARD, BOARD])
-      cells = separated.map((_, i) => voronoi.cellPolygon(i))
+      cells = forMesh.map((_, i) => voronoi.cellPolygon(i))
     } catch {
       cells = []
     }
@@ -346,26 +481,13 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
       }
     })
 
-    if (showSeedsRef.current && !done) {
-      const r = Math.max(5, css * 0.014)
+    const seedColor = SEED_COLORS[seedModeRef.current]
+    if (seedColor && !done) {
+      const r = Math.max(5, css * 0.013)
       points.forEach((point) => {
-        if (point.locked) {
-          ctx.beginPath()
-          ctx.arc(point.x * scale, point.y * scale, r * 0.55, 0, Math.PI * 2)
-          ctx.fillStyle = '#456D22'
-          ctx.fill()
-          return
-        }
         ctx.beginPath()
-        ctx.arc(point.x * scale, point.y * scale, r, 0, Math.PI * 2)
-        ctx.fillStyle = '#FAF8F2'
-        ctx.fill()
-        ctx.strokeStyle = '#1A2228'
-        ctx.lineWidth = Math.max(1.2, r * 0.28)
-        ctx.stroke()
-        ctx.beginPath()
-        ctx.arc(point.x * scale, point.y * scale, r * 0.28, 0, Math.PI * 2)
-        ctx.fillStyle = '#3B5E95'
+        ctx.arc(point.x * scale, point.y * scale, point.locked ? r * 0.9 : r, 0, Math.PI * 2)
+        ctx.fillStyle = point.locked ? '#456D22' : seedColor
         ctx.fill()
       })
     }
@@ -410,15 +532,14 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
         pts = assignGapColors(scatter ? scatterPoints(pts, BOARD, BOARD) : pts)
         pointsRef.current = pts
         setPieceCount(count)
-        setCompleted(false)
-        completedRef.current = false
+        resetRunState()
         updateSolved(pts)
         needsDrawRef.current = true
       } catch (err) {
         console.error(err)
       }
     },
-    [updateSolved],
+    [updateSolved, resetRunState],
   )
 
   // Shared / initial load
@@ -435,18 +556,37 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload])
 
-  // Resize board to fill available area (square)
+  // Size board from wrap's allocated box (JS), not from child — stable on reload
   useEffect(() => {
-    const el = wrapRef.current
-    if (!el) return undefined
-    const ro = new ResizeObserver((entries) => {
-      const { width, height } = entries[0].contentRect
-      const next = Math.max(180, Math.floor(Math.min(width, height)))
-      setBoardSize(next)
-      needsDrawRef.current = true
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
+    const wrap = wrapRef.current
+    if (!wrap) return undefined
+
+    const measure = () => {
+      const w = wrap.clientWidth
+      const h = wrap.clientHeight
+      if (w < 120 || h < 120) return
+      const next = Math.floor(Math.min(w, h))
+      setBoardSize((prev) => {
+        if (Math.abs(prev - next) <= 1) return prev
+        needsDrawRef.current = true
+        return next
+      })
+    }
+
+    const ro = new ResizeObserver(() => requestAnimationFrame(measure))
+    ro.observe(wrap)
+    const t1 = window.setTimeout(measure, 0)
+    const t2 = window.setTimeout(measure, 50)
+    const t3 = window.setTimeout(measure, 200)
+    requestAnimationFrame(() => requestAnimationFrame(measure))
+    window.addEventListener('resize', measure)
+    return () => {
+      ro.disconnect()
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+      window.clearTimeout(t3)
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
   const localFromEvent = (event) => {
@@ -475,14 +615,13 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
   }
 
   const onPointerDown = (event) => {
+    if (!startedRef.current || completedRef.current || autoplayingRef.current) return
     const local = localFromEvent(event)
     if (!local) return
     const id = hitTest(local.x, local.y)
     if (id == null) return
     event.currentTarget.setPointerCapture(event.pointerId)
     dragIdRef.current = id
-    setCompleted(false)
-    completedRef.current = false
   }
 
   const onPointerMove = (event) => {
@@ -533,10 +672,90 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
   const shuffle = () => {
     const pts = assignGapColors(scatterPoints(pointsRef.current, BOARD, BOARD))
     pointsRef.current = pts
-    setCompleted(false)
-    completedRef.current = false
+    resetRunState()
     updateSolved(pts)
     needsDrawRef.current = true
+  }
+
+  const onStart = () => {
+    if (!pointsRef.current.length || autoplayingRef.current) return
+    // Re-scatter if already finished or not yet started cleanly
+    if (completedRef.current || pointsRef.current.every((p) => p.locked)) {
+      const pts = assignGapColors(scatterPoints(pointsRef.current, BOARD, BOARD))
+      pointsRef.current = pts
+      updateSolved(pts)
+    }
+    setStarted(true)
+    startedRef.current = true
+    setSeedMode(1)
+    seedModeRef.current = 1
+    setCompleted(false)
+    completedRef.current = false
+    setFinishSec(null)
+    startAtRef.current = performance.now()
+    setElapsedSec(0)
+    needsDrawRef.current = true
+  }
+
+  const onAutoplay = () => {
+    if (startedRef.current || autoplayingRef.current) return
+    if (!pointsRef.current.length) return
+
+    if (autoRafRef.current) {
+      cancelAnimationFrame(autoRafRef.current)
+      autoRafRef.current = 0
+    }
+
+    // Re-scatter if already home so the motion is visible
+    let pts = pointsRef.current
+    if (completedRef.current || pts.every((p) => p.locked || (p.x === p.originX && p.y === p.originY))) {
+      pts = assignGapColors(scatterPoints(pts, BOARD, BOARD))
+      pointsRef.current = pts
+    }
+
+    setCompleted(false)
+    completedRef.current = false
+    setFinishSec(null)
+    setElapsedSec(0)
+    setSeedMode(0)
+    seedModeRef.current = 0
+    setShowBorders(false)
+    showBordersRef.current = false
+
+    autoFromRef.current = pts.map((p) => ({
+      id: p.id,
+      fromX: p.x,
+      fromY: p.y,
+      originX: p.originX,
+      originY: p.originY,
+      gapColor: p.gapColor,
+    }))
+
+    autoplayingRef.current = true
+    setAutoplaying(true)
+    applyAutoProgress(0)
+    startAutoForward()
+  }
+
+  const onAutoSliderInput = (event) => {
+    if (!autoplayingRef.current) return
+    autoPlayingForwardRef.current = false
+    if (autoRafRef.current) {
+      cancelAnimationFrame(autoRafRef.current)
+      autoRafRef.current = 0
+    }
+    applyAutoProgress(Number(event.target.value))
+  }
+
+  const onAutoSliderCommit = () => {
+    if (!autoplayingRef.current) return
+    // Resume slow play from scrubbed position (if not finished)
+    if (autoProgressRef.current < 1) startAutoForward()
+  }
+
+  const cycleSeedMode = () => {
+    if (autoplayingRef.current) return
+    setSeedMode((m) => (m + 1) % SEED_COLORS.length)
   }
 
   const changePieceCount = (n) => {
@@ -561,18 +780,34 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
 
   const onShare = async () => {
     if (shareBusyRef.current) return
+    const canvas = canvasRef.current
+    const img = imgRef.current
+    if (!canvas || !img) return
     shareBusyRef.current = true
     try {
-      const compact = await imageToSquareDataUrl(imageSrc, 560, 0.62)
-      const encoded = encodeSharePayload({
-        imageDataUrl: compact,
-        pieceCount,
-        origins: pointsRef.current,
-      })
-      const url = buildShareUrl(encoded)
-      await navigator.clipboard.writeText(url)
-      setToast(t(lang, 'shareCopied'))
-      setTimeout(() => setToast(''), 2200)
+      // Fresh board pixels (Voronoi), then snapshot + shorten in parallel
+      needsDrawRef.current = false
+      draw()
+      const sec = completed ? finishSec : null
+      const shareFile = boardCanvasToShareFile(canvas, { finishSec: sec })
+      const compact = imageElementToDataUrl(img, 180, 0.3)
+      const playUrl = buildShareUrl(
+        encodeSharePayload({
+          imageDataUrl: compact,
+          pieceCount,
+          origins: pointsRef.current,
+        }),
+      )
+      const result = await shareChallenge({ shareFile, playUrl, finishSec: sec })
+      if (result.method === 'cancelled') return
+      const toastKey =
+        result.method === 'native-image' || result.method === 'native-link'
+          ? 'shareOpened'
+          : result.method === 'download'
+            ? 'shareDownloaded'
+            : 'shareCopied'
+      setToast(t(lang, toastKey))
+      setTimeout(() => setToast(''), 2400)
     } catch (err) {
       console.error(err)
       setToast(t(lang, 'shareFailed'))
@@ -582,99 +817,11 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
     }
   }
 
-  // Toolbar injected into Layout header
-  useEffect(() => {
-    if (!setToolbar) return undefined
-    const pieceColors = ['#456D22', '#FDBB02', '#F96441']
-    setToolbar(
-      <>
-        <div className="piece-group" role="group" aria-label={t(lang, 'pieces')}>
-          {PIECE_OPTIONS.map((n, i) => {
-            const active = pieceCount === n
-            return (
-              <button
-                key={n}
-                type="button"
-                className="piece-chip"
-                aria-pressed={active}
-                onClick={() => changePieceCount(n)}
-                style={{
-                  background: active ? pieceColors[i] : 'transparent',
-                  color: active ? '#FAF8F2' : '#1A2228',
-                }}
-              >
-                {n}
-              </button>
-            )
-          })}
-        </div>
-
-        <button
-          type="button"
-          className="icon-btn"
-          aria-pressed={showSeeds}
-          aria-label={t(lang, 'showSeeds')}
-          title={t(lang, 'showSeeds')}
-          onClick={() => setShowSeeds((v) => !v)}
-          style={{
-            background: showSeeds ? '#3B5E95' : '#FAF8F2',
-            color: showSeeds ? '#FAF8F2' : '#1A2228',
-          }}
-        >
-          <Icon name="seed" />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-pressed={showBorders}
-          aria-label={t(lang, 'showBorders')}
-          title={t(lang, 'showBorders')}
-          onClick={() => setShowBorders((v) => !v)}
-          style={{
-            background: showBorders ? '#456D22' : '#FAF8F2',
-            color: showBorders ? '#FAF8F2' : '#1A2228',
-          }}
-        >
-          <Icon name="borders" />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={t(lang, 'upload')}
-          title={t(lang, 'upload')}
-          onClick={() => fileInputRef.current?.click()}
-          style={{ background: '#FAF8F2', color: '#3B5E95' }}
-        >
-          <Icon name="upload" />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={t(lang, 'demo')}
-          title={t(lang, 'demo')}
-          onClick={onDemo}
-          style={{ background: '#FAF8F2', color: '#456D22' }}
-        >
-          <Icon name="image" />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={t(lang, 'share')}
-          title={t(lang, 'share')}
-          onClick={onShare}
-          style={{ background: '#FAF8F2', color: '#F96441' }}
-        >
-          <Icon name="share" />
-        </button>
-      </>,
-    )
-    return () => setToolbar(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lang, pieceCount, showSeeds, showBorders, imageSrc, setToolbar])
-
   const total = pointsRef.current.length || pieceCount
   const progress = total ? solvedCount / total : 0
+  const pieceColors = ['#456D22', '#FDBB02', '#F96441', '#3B5E95']
+
+  const displaySec = finishSec ?? (started ? elapsedSec : 0)
 
   return (
     <div className="game-root">
@@ -686,52 +833,242 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
         onChange={onUpload}
       />
 
-      <div className="board-wrap" ref={wrapRef}>
-        <div className="board-frame" style={{ width: boardSize, height: boardSize }}>
-          <canvas
-            ref={canvasRef}
-            className="board-canvas"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-          />
-          {completed && (
-            <div className="complete-overlay">
-              <div className="complete-badge celebrate-banner">
-                <Icon name="check" size={30} />
-              </div>
+      <div className="game-stage">
+        <div className="board-column">
+          <div className="board-wrap" ref={wrapRef}>
+            <div
+              className="board-frame"
+              ref={frameRef}
+              style={
+                boardSize > 0
+                  ? { width: boardSize, height: boardSize }
+                  : undefined
+              }
+            >
+              <canvas
+                ref={canvasRef}
+                className="board-canvas"
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+              />
+              {!started && !completed && !autoplaying && (
+                <div className="start-overlay">
+                  <button type="button" className="start-btn" onClick={onStart}>
+                    <Icon name="play" size={20} />
+                    <span>{t(lang, 'start')}</span>
+                  </button>
+                </div>
+              )}
+              {completed && !autoplaying && (
+                <div className="complete-overlay">
+                  <div className="complete-card celebrate-banner">
+                    <div className="complete-badge">
+                      <Icon name="check" size={28} />
+                    </div>
+                    <p className="complete-time">
+                      {t(lang, 'timeLabel')}: {displaySec}
+                      {t(lang, 'secondsShort')}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      </div>
-
-      <div className="game-bar">
-        <div className="progress-pill">
-          <span className="progress-count">
-            {solvedCount}/{total}
-          </span>
-          <div
-            className="progress-track"
-            role="progressbar"
-            aria-valuenow={solvedCount}
-            aria-valuemin={0}
-            aria-valuemax={total}
-            aria-label={t(lang, 'progress')}
-          >
-            <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
           </div>
-          <span className="progress-dot" aria-hidden />
+
+          <div className="progress-under" style={{ width: boardSize || undefined }}>
+            {autoplaying ? (
+              <>
+                <span className="progress-count">
+                  {Math.round(autoProgress * (AUTOPLAY_MS / 1000))}
+                  {t(lang, 'secondsShort')}
+                </span>
+                <input
+                  type="range"
+                  className="auto-slider"
+                  min={0}
+                  max={1}
+                  step={0.001}
+                  value={autoProgress}
+                  aria-label={t(lang, 'autoplay')}
+                  onInput={onAutoSliderInput}
+                  onChange={onAutoSliderInput}
+                  onPointerUp={onAutoSliderCommit}
+                  onPointerCancel={onAutoSliderCommit}
+                  onBlur={onAutoSliderCommit}
+                />
+                <span className="progress-time">
+                  {AUTOPLAY_MS / 1000}
+                  {t(lang, 'secondsShort')}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="progress-count">
+                  {solvedCount}/{total}
+                </span>
+                <div
+                  className="progress-track"
+                  role="progressbar"
+                  aria-valuenow={solvedCount}
+                  aria-valuemin={0}
+                  aria-valuemax={total}
+                  aria-label={t(lang, 'progress')}
+                >
+                  <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
+                </div>
+                {started && (
+                  <span className="progress-time">
+                    {displaySec}
+                    {t(lang, 'secondsShort')}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         </div>
-        <button
-          type="button"
-          className="fab"
-          aria-label={t(lang, 'shuffle')}
-          title={t(lang, 'shuffle')}
-          onClick={shuffle}
-        >
-          <Icon name="shuffle" size={26} />
-        </button>
+
+        <aside className="side-rail" aria-label="controls">
+          <div className="side-controls">
+            <button
+              type="button"
+              className={`target-card ${targetOpen ? 'is-open' : ''}`}
+              onClick={() => setTargetOpen((v) => !v)}
+              aria-pressed={targetOpen}
+              title={targetOpen ? t(lang, 'hideTarget') : t(lang, 'revealTarget')}
+            >
+              {targetOpen ? (
+                <img src={imageSrc} alt="" className="target-img" draggable={false} />
+              ) : (
+                <span className="target-veil">
+                  <span className="target-label">{t(lang, 'target')}</span>
+                </span>
+              )}
+            </button>
+
+            <div className="side-row piece-group" role="group" aria-label={t(lang, 'pieces')}>
+              {PIECE_OPTIONS.map((n, i) => {
+                const active = pieceCount === n
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    className="piece-chip"
+                    aria-pressed={active}
+                    onClick={() => changePieceCount(n)}
+                    style={{
+                      background: active ? pieceColors[i] : '#FAF8F2',
+                      color: active ? '#FAF8F2' : '#1A2228',
+                    }}
+                  >
+                    {n}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="side-row side-row-mid">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-pressed={seedMode > 0}
+                aria-label={t(lang, 'showSeeds')}
+                title={t(lang, 'showSeeds')}
+                onClick={cycleSeedMode}
+                disabled={autoplaying}
+                style={{
+                  background:
+                    seedMode === 0
+                      ? '#FAF8F2'
+                      : seedMode === 1
+                        ? '#FFFFFF'
+                        : '#1A2228',
+                  color: seedMode === 2 ? '#FAF8F2' : '#1A2228',
+                  boxShadow:
+                    seedMode === 1
+                      ? 'inset 0 0 0 1.5px #1A2228'
+                      : undefined,
+                }}
+              >
+                <Icon name="seed" size={24} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-pressed={showBorders}
+                aria-label={t(lang, 'showBorders')}
+                title={t(lang, 'showBorders')}
+                onClick={() => setShowBorders((v) => !v)}
+                disabled={autoplaying}
+                style={{
+                  background: showBorders ? '#456D22' : '#FAF8F2',
+                  color: showBorders ? '#FAF8F2' : '#1A2228',
+                }}
+              >
+                <Icon name="borders" size={24} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t(lang, 'autoplay')}
+                title={t(lang, 'autoplay')}
+                onClick={onAutoplay}
+                disabled={started || autoplaying}
+                aria-pressed={autoplaying}
+                style={{
+                  background: autoplaying ? '#3B5E95' : '#FAF8F2',
+                  color: autoplaying ? '#FAF8F2' : '#3B5E95',
+                }}
+              >
+                <Icon name="play" size={24} />
+              </button>
+            </div>
+
+            <div className="side-row">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t(lang, 'upload')}
+                title={t(lang, 'upload')}
+                onClick={() => fileInputRef.current?.click()}
+                style={{ background: '#FAF8F2', color: '#3B5E95' }}
+              >
+                <Icon name="upload" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t(lang, 'demo')}
+                title={t(lang, 'demo')}
+                onClick={onDemo}
+                style={{ background: '#FAF8F2', color: '#456D22' }}
+              >
+                <Icon name="image" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t(lang, 'share')}
+                title={t(lang, 'share')}
+                onClick={onShare}
+                style={{ background: '#FAF8F2', color: '#FDBB02' }}
+              >
+                <Icon name="share" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={t(lang, 'shuffle')}
+                title={t(lang, 'shuffle')}
+                onClick={shuffle}
+                style={{ background: '#F96441', color: '#FAF8F2' }}
+              >
+                <Icon name="shuffle" />
+              </button>
+            </div>
+          </div>
+        </aside>
       </div>
 
       {toast && <div className="toast">{toast}</div>}

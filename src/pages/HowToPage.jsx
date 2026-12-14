@@ -1,12 +1,7 @@
-import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { t } from '../i18n'
 
-export default function HowToPage({ lang, setToolbar }) {
-  useEffect(() => {
-    setToolbar?.(null)
-  }, [setToolbar])
-
+export default function HowToPage({ lang }) {
   const steps = t(lang, 'howToSteps') || []
 
   return (

@@ -9,6 +9,10 @@ npm install
 npm run dev
 ```
 
+## App icon
+
+`public/app-icon-512.png` — 512×512 brand mark PNG
+
 ## Privacy Policy
 
 Public URL (GitHub Pages):

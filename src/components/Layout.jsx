@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { LANGS, t } from '../i18n'
 
 const PRIVACY_URL =
@@ -25,16 +25,26 @@ function IconHelp({ size = 20 }) {
   )
 }
 
+function IconBack({ size = 22 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
+    </svg>
+  )
+}
+
 export default function Layout({
   lang,
   langPref,
   onLangPrefChange,
   children,
-  toolbar,
 }) {
   const [langOpen, setLangOpen] = useState(false)
   const langRef = useRef(null)
   const location = useLocation()
+  const navigate = useNavigate()
+  const isHowTo = location.pathname === '/how-to'
 
   useEffect(() => {
     const onDoc = (e) => {
@@ -48,19 +58,39 @@ export default function Layout({
     <div className="app-shell">
       <header className="app-header">
         <Link to="/" className="brand" aria-label={t(lang, 'appName')}>
-          <span className="brand-mark" aria-hidden>
-            <span style={{ background: '#456D22', gridRow: '1 / 3' }} />
-            <span style={{ background: '#FDBB02' }} />
-            <span className="brand-mark-split">
-              <span style={{ background: '#F96441' }} />
-              <span style={{ background: '#3B5E95' }} />
-            </span>
-          </span>
+          <img
+            className="brand-mark-img"
+            src="/app-icon-512.png"
+            width={34}
+            height={34}
+            alt=""
+          />
           <span className="brand-title">{t(lang, 'appName')}</span>
         </Link>
 
         <div className="header-actions">
-          {toolbar}
+          {isHowTo ? (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={t(lang, 'backHome')}
+              title={t(lang, 'backHome')}
+              onClick={() => navigate('/')}
+              style={{ background: '#FAF8F2', color: '#1A2228' }}
+            >
+              <IconBack />
+            </button>
+          ) : (
+            <Link
+              to="/how-to"
+              className="icon-btn"
+              aria-label={t(lang, 'howTo')}
+              title={t(lang, 'howTo')}
+              style={{ background: '#FAF8F2', color: '#456D22' }}
+            >
+              <IconHelp />
+            </Link>
+          )}
 
           <div className="lang-wrap" ref={langRef}>
             <button
@@ -106,20 +136,10 @@ export default function Layout({
               </div>
             )}
           </div>
-
-          <Link
-            to="/how-to"
-            className="icon-btn"
-            aria-label={t(lang, 'howTo')}
-            title={t(lang, 'howTo')}
-            style={{ background: '#FAF8F2', color: '#456D22' }}
-          >
-            <IconHelp />
-          </Link>
         </div>
       </header>
 
-      <main className="app-main" key={location.pathname}>
+      <main className="app-main">
         {children}
       </main>
 
