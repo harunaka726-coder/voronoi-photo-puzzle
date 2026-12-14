@@ -306,13 +306,14 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
 
     points.forEach((point, i) => {
       const cell = cells[i]
-      if (!cell || cell.length < 6) return
+      // d3-delaunay: [[x,y], [x,y], ...]
+      if (!cell || cell.length < 3) return
 
       ctx.save()
       ctx.beginPath()
-      ctx.moveTo(cell[0] * scale, cell[1] * scale)
-      for (let k = 2; k < cell.length; k += 2) {
-        ctx.lineTo(cell[k] * scale, cell[k + 1] * scale)
+      ctx.moveTo(cell[0][0] * scale, cell[0][1] * scale)
+      for (let k = 1; k < cell.length; k += 1) {
+        ctx.lineTo(cell[k][0] * scale, cell[k][1] * scale)
       }
       ctx.closePath()
       ctx.clip()
@@ -331,9 +332,9 @@ export default function VoronoiPhotoPuzzle({ lang, setToolbar }) {
 
       if (showBordersRef.current && !done) {
         ctx.beginPath()
-        ctx.moveTo(cell[0] * scale, cell[1] * scale)
-        for (let k = 2; k < cell.length; k += 2) {
-          ctx.lineTo(cell[k] * scale, cell[k + 1] * scale)
+        ctx.moveTo(cell[0][0] * scale, cell[0][1] * scale)
+        for (let k = 1; k < cell.length; k += 1) {
+          ctx.lineTo(cell[k][0] * scale, cell[k][1] * scale)
         }
         ctx.closePath()
         ctx.strokeStyle = '#FAF8F2'

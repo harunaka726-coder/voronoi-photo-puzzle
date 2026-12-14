@@ -9,7 +9,10 @@ const MAX_SHARE_CHARS = 700000
 export function imageToSquareDataUrl(source, size = 720, quality = 0.72) {
   return new Promise((resolve, reject) => {
     const img = new Image()
-    img.crossOrigin = 'anonymous'
+    // Only set CORS for remote URLs; same-origin / data: work without it
+    if (/^https?:\/\//i.test(source) && !source.startsWith(window.location.origin)) {
+      img.crossOrigin = 'anonymous'
+    }
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas')
